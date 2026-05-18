@@ -1,0 +1,136 @@
+================================================================
+PROGRESS TUGAS AKHIR - TB Microscopy Mosaic & AFB Detection
+Last Update: 19 Mei 2026
+================================================================
+
+JUDUL: Pipeline Otomatis untuk Mosaic Gambar Mikroskop dan Deteksi Bakteri TBC
+
+================================================================
+STATUS: SELESAI (Siap Demo)
+================================================================
+
+STEP YANG SUDAH SELESAI:
+========================
+
+[✅] 1. Dataset Preparation
+    - Dataset original: Negative (4 folders) + Positive (TB 1+, 2+, 3+)
+    - Split menjadi 20 tiles per folder → subset_20/
+    - Balance: 37 Negative + 37 Positive = 74 folders (1480 tiles)
+
+[✅] 2. Mosaic Pipeline
+    - Mode: RAW grid placement (overlap=0, no-enhance)
+    - Tidak ada processing (preservasi warna bakteri merah/pink)
+    - Output: 74 mosaics di projects_output/Mosaic/
+
+[✅] 3. Labeling di Roboflow
+    - Project: ta_mosaic-microscopic-images
+    - Upload: 692 tiles Positive + 80 tiles Negative
+    - Annotated: 267 gambar dengan AFB (1,429 bounding boxes)
+    - Class: AFB (1 class)
+    - Version: 1,854 images (3x augmentation)
+
+[✅] 4. Train YOLOv8 (Google Colab)
+    - Model: YOLOv8s (small)
+    - GPU: Tesla T4
+    - Epochs: 82 (early stop at patience=20)
+    - Best epoch: 62
+    - mAP50: 0.398
+    - Precision: 0.442
+    - Recall: 0.496
+    - Model size: 22.5MB
+    - File: models/best_afb_yolov8.pt
+
+[✅] 5. Streamlit Web App
+    - Upload tiles → Mosaic → YOLO detect per tile → Results
+    - Klasifikasi: Negative (0 AFB) / Positive (ada AFB)
+    - Pie chart distribusi tiles
+    - Download crop bakteri (ZIP)
+    - Download laporan (TXT)
+    - UI: Modern, full English
+    - Session state: Hasil tidak hilang saat download
+
+[✅] 6. Demo Feature Matching
+    - Script: demo_feature_matching.py
+    - Bukti tiles tidak ada kesamaan (untuk sidang)
+
+[✅] 7. Project Cleanup
+    - Hapus file/kode lama (YOLOv7, classification, feature matching)
+    - Simplify pipeline.py (RAW grid only)
+    - Reorganisasi folder (docs/, notebooks/)
+    - Update README.md, pyproject.toml, requirements.txt
+
+
+LANGKAH OPSIONAL (Jika Ada Waktu):
+===================================
+
+[ ] Improve model accuracy (tambah labeling, retrain)
+[ ] Deploy ke Streamlit Cloud
+[ ] Annotated mosaic (bounding box di mosaic besar)
+[ ] Summary table per tile
+
+
+CATATAN BIMBINGAN DOSEN:
+========================
+
+1. ✅ Ganti ke deteksi bakteri (bounding box)
+2. ✅ Klasifikasi Negative/Positive berdasarkan ada/tidaknya bakteri
+3. ✅ Confidence score dihapus
+4. ✅ Diagram pie chart
+5. ✅ Download hasil crop bakteri
+6. ✅ Pakai YOLO
+
+
+KEPUTUSAN TEKNIS:
+=================
+
+1. Mosaic = RAW grid placement (bukan stitching feature-based)
+2. YOLO detect per tile (mosaic terlalu besar untuk YOLO langsung)
+3. Label: 1 class (AFB)
+4. Training di Google Colab (Tesla T4 GPU)
+5. Inference di CPU (laptop tanpa GPU)
+6. Streamlit untuk deployment
+
+
+STRUKTUR PROJEK:
+================
+
+root/
+├── app_streamlit.py          # Web app
+├── demo_feature_matching.py  # Demo untuk sidang
+├── src/                      # Pipeline mosaic
+│   ├── main.py
+│   ├── pipeline.py
+│   ├── preprocessing.py
+│   ├── postprocessing.py
+│   └── utils.py
+├── models/                   # YOLO weights
+│   └── best_afb_yolov8.pt
+├── notebooks/                # Training
+│   └── train_yolov8_afb.ipynb
+├── docs/                     # Dokumentasi
+│   ├── COMMANDS.md
+│   ├── PROGRESS.txt
+│   └── PROJECT_STRUCTURE.md
+├── subset_20/                # Dataset tiles
+├── dataset original/         # Dataset lengkap
+├── projects_output/Mosaic/   # Hasil mosaic
+├── .streamlit/config.toml
+├── README.md
+├── pyproject.toml
+├── requirements.txt
+└── packages.txt
+
+
+COMMANDS:
+=========
+
+# Jalankan web app
+uv run streamlit run app_streamlit.py --server.headless true
+
+# Mosaic satu folder
+uv run python -m src.main -i "subset_20/Positive/TB 1+/25001001B-204" -o "output" --no-enhance
+
+# Mosaic semua subfolder
+uv run python -m src.main -i "subset_20/Negative" -o "output" --all --no-enhance
+
+================================================================

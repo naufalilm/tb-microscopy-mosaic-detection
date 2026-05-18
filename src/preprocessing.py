@@ -184,7 +184,10 @@ def load_tile_set(
                 img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
 
         if apply_enhancement:
-            img = white_balance(img)
+            # NOTE: white_balance and normalize_exposure are intentionally disabled.
+            # They alter the color channels which destroys diagnostic color information
+            # (e.g. red/pink AFB bacteria in Ziehl-Neelsen staining become invisible).
+            # Only CLAHE is applied — it enhances local contrast without shifting hue.
             img = apply_clahe(img)
 
         if apply_denoise:
@@ -192,9 +195,10 @@ def load_tile_set(
 
         images.append(img)
 
-    # Normalize exposure across all tiles
-    if apply_enhancement and len(images) > 1:
-        images = normalize_exposure(images)
+    # Exposure normalization disabled — alters color balance across tiles
+    # which corrupts diagnostic stain colors (AFB red/pink on ZN stain).
+    # if apply_enhancement and len(images) > 1:
+    #     images = normalize_exposure(images)
 
     logger.info(f"Loaded {len(images)} tiles, grid: {n_rows}×{n_cols}")
     return images, files, (n_rows, n_cols)

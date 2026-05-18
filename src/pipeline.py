@@ -1,11 +1,9 @@
 """
-Pipeline module: Main stitching orchestrator.
-Coordinates preprocessing, feature matching, registration, blending, and postprocessing.
+Pipeline module: Mosaic orchestrator.
+Creates mosaic from microscopy tiles using RAW grid placement.
 
-Supports two modes:
-  1. Feature-based: LoFTR/SIFT matching → homography → blend (best for well-textured images)
-  2. Grid-based: Position estimation from tile overlap → optional refinement → blend
-     (best for microscopy with low/repetitive texture)
+Tiles are placed side-by-side without any processing to preserve
+diagnostic color information (red/pink AFB bacteria in ZN staining).
 """
 
 import logging
@@ -17,218 +15,43 @@ import cv2
 import numpy as np
 from tqdm import tqdm
 
-from .blending import create_weight_map, multiband_blend, linear_blend
-from .feature_matching import HybridMatcher
 from .postprocessing import postprocess
 from .preprocessing import load_tile_set
-from .registration import (
-    compute_canvas_size,
-    compute_global_transforms,
-    estimate_homography,
-    estimate_affine,
-    estimate_translation,
-)
-from .utils import get_neighbor_pairs, get_feature_candidate_pairs, save_image, setup_logging
+from .utils import save_image, setup_logging
 
 logger = logging.getLogger(__name__)
 
 
-def _compute_grid_positions(
-    n_rows: int,
-    n_cols: int,
-    tile_h: int,
-    tile_w: int,
-    overlap_ratio: float = 0.3,
-) -> list[np.ndarray]:
-    """
-    Compute grid-based transforms by estimating tile positions from
-    expected overlap. This is the fallback for microscopy images where
-    feature matching may fail.
-
-    Args:
-        n_rows, n_cols: Grid dimensions
-        tile_h, tile_w: Tile dimensions in pixels
-        overlap_ratio: Expected overlap between adjacent tiles (0.0 - 1.0)
-
-    Returns:
-        List of 3x3 translation matrices (one per tile)
-    """
-    step_x = int(tile_w * (1 - overlap_ratio))
-    step_y = int(tile_h * (1 - overlap_ratio))
-
-    transforms = []
-    for r in range(n_rows):
-        for c in range(n_cols):
-            H = np.eye(3, dtype=np.float64)
-            H[0, 2] = c * step_x  # X offset
-            H[1, 2] = r * step_y  # Y offset
-            transforms.append(H)
-
-    logger.info(
-        f"Grid positions: step_x={step_x}, step_y={step_y}, "
-        f"overlap={overlap_ratio:.0%}"
-    )
-    return transforms
-
-
-def _refine_grid_with_global_optimization(
-    images: list[np.ndarray],
-    grid_transforms: list[np.ndarray],
-    n_rows: int,
-    n_cols: int,
-) -> list[np.ndarray]:
-    """
-    Refine grid-based positions using Global Least Squares.
-    Solves for all tile positions simultaneously based on pairwise shifts.
-    This prevents "jumping" and ensures the global structure is maintained.
-    """
-    n_tiles = len(images)
-    pairs = get_neighbor_pairs(n_rows, n_cols)
-    
-    # Store relative shifts and confidence
-    # (i, j): tile j relative to tile i
-    x_constraints = [] # (idx_a, idx_b, dx, weight)
-    y_constraints = [] # (idx_a, idx_b, dy, weight)
-
-    logger.info("Collecting pairwise shifts using phase correlation...")
-    for idx_a, idx_b in pairs:
-        r_a, c_a = divmod(idx_a, n_cols)
-        r_b, c_b = divmod(idx_b, n_cols)
-
-        # Use full resolution gray images for refinement
-        gray_a = cv2.cvtColor(images[idx_a], cv2.COLOR_BGR2GRAY).astype(np.float32)
-        gray_b = cv2.cvtColor(images[idx_b], cv2.COLOR_BGR2GRAY).astype(np.float32)
-        
-        h, w = gray_a.shape
-        
-        # Expected relative shift from initial grid
-        initial_dx = grid_transforms[idx_b][0, 2] - grid_transforms[idx_a][0, 2]
-        initial_dy = grid_transforms[idx_b][1, 2] - grid_transforms[idx_a][1, 2]
-
-        if c_b == c_a + 1:
-            # Horizontal neighbor
-            overlap_w = w - int(initial_dx)
-            if overlap_w <= 10 or overlap_w >= w: continue
-            crop_a = gray_a[:, w - overlap_w:]
-            crop_b = gray_b[:, :overlap_w]
-            base_dx, base_dy = w - overlap_w, 0
-        elif r_b == r_a + 1:
-            # Vertical neighbor
-            overlap_h = h - int(initial_dy)
-            if overlap_h <= 10 or overlap_h >= h: continue
-            crop_a = gray_a[h - overlap_h:, :]
-            crop_b = gray_b[:overlap_h, :]
-            base_dx, base_dy = 0, h - overlap_h
-        else: continue
-
-        # Ensure same size and apply windowing
-        min_h, min_w = min(crop_a.shape[0], crop_b.shape[0]), min(crop_a.shape[1], crop_b.shape[1])
-        crop_a, crop_b = crop_a[:min_h, :min_w], crop_b[:min_h, :min_w]
-
-        if crop_a.size == 0: continue
-
-        # Apply Hann window to reduce edge effects (improves peak detection)
-        window = np.outer(np.hanning(min_h), np.hanning(min_w)).astype(np.float32)
-        shift, response = cv2.phaseCorrelate(crop_a * window, crop_b * window)
-
-        if response > 0.05: # Confidence threshold
-            dx, dy = shift
-            # Total shift from i to j = base_grid_shift + phase_corr_residual
-            x_constraints.append((idx_a, idx_b, base_dx + dx, response))
-            y_constraints.append((idx_a, idx_b, base_dy + dy, response))
-
-    if not x_constraints:
-        logger.warning("No high-confidence shifts found. Using initial grid.")
-        return grid_transforms
-
-    # Solve Global Least Squares for X and Y positions
-    # For each constraint (i, j, d, w): w * (pos[j] - pos[i]) = w * d
-    def solve_positions(n, constraints):
-        # A matrix: (n_constraints + 1) x n_tiles
-        # The +1 is a constraint to fix the anchor (tile 0) at pos 0
-        A = np.zeros((len(constraints) + 1, n))
-        b = np.zeros(len(constraints) + 1)
-        
-        for k, (i, j, d, w) in enumerate(constraints):
-            A[k, i] = -w
-            A[k, j] = w
-            b[k] = w * d
-            
-        # Anchor constraint: Tile 0 is at 0
-        A[-1, 0] = 1.0
-        b[-1] = 0.0
-        
-        # Solve Ax = b -> x = (A^T A)^-1 A^T b
-        pos, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
-        return pos
-
-    logger.info(f"Solving global alignment with {len(x_constraints)} constraints...")
-    best_x = solve_positions(n_tiles, x_constraints)
-    best_y = solve_positions(n_tiles, y_constraints)
-
-    # Reconstruct transforms
-    refined = [np.eye(3, dtype=np.float64) for _ in range(n_tiles)]
-    for i in range(n_tiles):
-        refined[i][0, 2] = best_x[i]
-        refined[i][1, 2] = best_y[i]
-
-    return refined
-
-
 class StitchingPipeline:
     """
-    Tier 2 Hybrid Stitching Pipeline for microscopy tile mosaics.
+    Mosaic Pipeline for microscopy tile images.
 
     Pipeline:
-        1. Load & preprocess tiles (CLAHE, exposure normalization)
-        2. Detect grid layout automatically
-        3. Position tiles (grid-based or feature-based)
-        4. Refine positions with phase correlation
-        5. Warp tiles and blend (multi-band Laplacian pyramid)
-        6. Post-process (crop, enhance)
+        1. Load tiles (sorted by filename)
+        2. Auto-detect grid layout (e.g. 4x5 = 20 tiles)
+        3. Place tiles in grid (RAW - no processing)
+        4. Output mosaic image
     """
 
     def __init__(
         self,
-        use_deep_learning: bool = True,
+        use_deep_learning: bool = False,
         blend_mode: str = "multiband",
-        overlap_ratio: float = 0.3,
+        overlap_ratio: float = 0.0,
         mode: str = "grid",
         device: Optional[str] = None,
         transform_type: str = "auto",
     ):
-        """
-        Args:
-            use_deep_learning: Use LoFTR if available, else SIFT
-            blend_mode: 'multiband' or 'linear'
-            overlap_ratio: Expected overlap ratio between adjacent tiles
-            mode: 'grid' (position-based) or 'feature' (SIFT/LoFTR-based)
-            device: GPU device for deep learning
-            transform_type: 'auto', 'homography', 'affine', or 'translation'
-        """
-        self.blend_mode = blend_mode
         self.overlap_ratio = overlap_ratio
         self.mode = mode
-        self.transform_type = transform_type
-        self._device = device
-
-        self.matcher = None
-        if mode == "feature":
-            self.matcher = HybridMatcher(prefer_loftr=use_deep_learning, device=device)
-            logger.info(
-                f"Pipeline initialized: mode=feature, matcher={self.matcher.method_name}, "
-                f"blend={blend_mode}, overlap={overlap_ratio:.0%}"
-            )
-        else:
-            logger.info(
-                f"Pipeline initialized: mode=grid (phase-correlation refinement), "
-                f"blend={blend_mode}, overlap={overlap_ratio:.0%}"
-            )
+        logger.info(
+            f"Pipeline initialized: mode=grid (RAW placement), overlap={overlap_ratio:.0%}"
+        )
 
     def stitch_folder(
         self,
         folder: Path,
-        apply_enhancement: bool = True,
+        apply_enhancement: bool = False,
         apply_denoise: bool = False,
         max_dim: Optional[int] = None,
         n_rows: Optional[int] = None,
@@ -237,38 +60,18 @@ class StitchingPipeline:
         return_metadata: bool = False,
     ) -> np.ndarray | tuple[np.ndarray, dict]:
         """
-        Stitch all tile images from a folder into a single mosaic.
+        Create mosaic from all tile images in a folder.
+        RAW grid placement - no processing, preserves all pixel values.
 
         Returns:
-            Stitched mosaic image (BGR, uint8)
-            If return_metadata=True, returns (mosaic, metadata_dict)
+            Mosaic image (BGR, uint8)
         """
         folder = Path(folder)
-        if export_tiles_dir:
-            export_tiles_dir = Path(export_tiles_dir)
-            export_tiles_dir.mkdir(parents=True, exist_ok=True)
-            logger.info(f"Warped tiles will be exported to: {export_tiles_dir}")
-
         t_start = time.time()
-        logger.info(f"=== Starting stitching: {folder.name} ===")
+        logger.info(f"=== Starting mosaic: {folder.name} ===")
 
-        # Check for folder-specific overlap configuration
-        current_overlap = self.overlap_ratio
-        overlap_file = folder / "overlap.txt"
-        if overlap_file.exists():
-            try:
-                with open(overlap_file, "r") as f:
-                    val = float(f.read().strip())
-                    if 0.0 <= val <= 1.0:
-                        current_overlap = val
-                        logger.info(f"Found folder-specific overlap: {current_overlap:.0%}")
-                    else:
-                        logger.warning(f"Invalid overlap value in {overlap_file}: {val}. Using default.")
-            except Exception as e:
-                logger.warning(f"Failed to read {overlap_file}: {e}. Using default overlap.")
-
-        # -- Step 1: Load & preprocess --
-        logger.info("Step 1/5: Loading and preprocessing tiles...")
+        # Step 1: Load tiles
+        logger.info("Step 1/3: Loading tiles...")
         images, files, (auto_rows, auto_cols) = load_tile_set(
             folder,
             apply_enhancement=apply_enhancement,
@@ -288,215 +91,55 @@ class StitchingPipeline:
 
         logger.info(f"Grid: {rows}x{cols} = {n_tiles} tiles")
         tile_h, tile_w = images[0].shape[:2]
-        
-        # -- Step 2: Compute tile positions --
-        logger.info("Step 2/5: Computing grid positions...")
-        expected_grid_H = _compute_grid_positions(
-            rows, cols, tile_h, tile_w, current_overlap
+
+        # Step 2: RAW direct placement
+        logger.info("Step 2/3: RAW grid placement (no processing)...")
+        canvas_h = tile_h * rows
+        canvas_w = tile_w * cols
+        result = np.zeros((canvas_h, canvas_w, 3), dtype=np.uint8)
+
+        for idx in tqdm(range(n_tiles), desc="Placing tiles"):
+            r = idx // cols
+            c = idx % cols
+            img = images[idx]
+            if img.shape[:2] != (tile_h, tile_w):
+                img = cv2.resize(img, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
+            y_start = r * tile_h
+            x_start = c * tile_w
+            result[y_start:y_start + tile_h, x_start:x_start + tile_w] = img
+
+        # Step 3: Post-process (crop only)
+        logger.info("Step 3/3: Post-processing...")
+        result = postprocess(
+            result,
+            crop=True,
+            enhance=False,
+            enhance_color=False,
+            sharpen_output=False,
         )
-        
-        if self.mode == "grid":
-            # -- Step 3: Refine with global optimization --
-            logger.info("Step 3/5: Refining with global optimization...")
-            global_H = _refine_grid_with_global_optimization(
-                images, expected_grid_H, rows, cols
-            )
-
-        else:
-            # Feature-based mode
-            logger.info("Step 2/5: Matching features between adjacent tiles...")
-            pairs = get_feature_candidate_pairs(n_tiles, cols, h_radius=3, v_radius=3)
-            pairwise_H = {}
-
-            # Auto-select robust transform for large grids
-            current_transform = self.transform_type
-            if current_transform == "auto":
-                # For large sequences, Affine and Homography accumulate scale/skew drift exponentially.
-                # Translation is perfectly robust against drift for grid-aligned microscopy.
-                current_transform = "translation" if n_tiles > 20 else "homography"
-                logger.info(f"Auto-selected transform type: {current_transform} (for {n_tiles} tiles to prevent drift)")
-
-            for idx_a, idx_b in tqdm(pairs, desc="Matching pairs"):
-                pts_a, pts_b = self.matcher.match(images[idx_a], images[idx_b])
-
-                if len(pts_a) < 4:
-                    logger.warning(
-                        f"Pair ({idx_a}, {idx_b}): insufficient matches ({len(pts_a)})"
-                    )
-                    continue
-
-                if current_transform == "affine":
-                    H = estimate_affine(pts_a, pts_b)
-                    if H is None:  # fallback
-                        H = estimate_translation(pts_a, pts_b)
-                elif current_transform == "translation":
-                    H = estimate_translation(pts_a, pts_b)
-                else:
-                    H = estimate_homography(pts_a, pts_b)
-                    
-                if H is not None:
-                    # Enforce Grid Spatial Constraint
-                    dx = H[0, 2]
-                    dy = H[1, 2]
-                    expected_dx = -(expected_grid_H[idx_b][0, 2] - expected_grid_H[idx_a][0, 2])
-                    expected_dy = -(expected_grid_H[idx_b][1, 2] - expected_grid_H[idx_a][1, 2])
-                    
-                    max_dev_x = tile_w * 0.20
-                    max_dev_y = tile_h * 0.20
-                    
-                    if abs(dx - expected_dx) > max_dev_x or abs(dy - expected_dy) > max_dev_y:
-                        logger.warning(f"Pair ({idx_a}, {idx_b}): Rejected geographically implausible match. "
-                                       f"Actual (dx={dx:.1f}, dy={dy:.1f}), Expected (dx={expected_dx:.1f}, dy={expected_dy:.1f}). "
-                                       f"Diff = ({(dx - expected_dx):.1f}, {(dy - expected_dy):.1f})")
-                        continue
-                        
-                    pairwise_H[(idx_a, idx_b)] = H
-
-            logger.info(f"Successful pairwise matches: {len(pairwise_H)}/{len(pairs)}")
-
-            if len(pairwise_H) < 2:
-                logger.warning(
-                    "Too few feature matches. Falling back to grid-based positioning."
-                )
-                global_H = _refine_grid_with_global_optimization(
-                    images, expected_grid_H, rows, cols
-                )
-            else:
-                logger.info("Step 3/5: Computing global alignment...")
-                center_idx = (rows // 2) * cols + (cols // 2)
-                global_H = compute_global_transforms(
-                    pairwise_H, n_tiles, rows, cols, anchor=center_idx, expected_grid_H=expected_grid_H
-                )
-
-        # -- Step 4: Warp and blend --
-        logger.info("Step 4/5: Warping and blending tiles...")
-        offset, (canvas_w, canvas_h) = compute_canvas_size(global_H, (tile_h, tile_w))
-
-        # Safety check: canvas should not be unreasonably large
-        max_canvas = tile_w * cols * 2
-        if canvas_w > max_canvas or canvas_h > max_canvas:
-            logger.warning(
-                f"Canvas too large ({canvas_w}x{canvas_h}), "
-                f"falling back to grid positioning"
-            )
-            global_H = _compute_grid_positions(
-                rows, cols, tile_h, tile_w, current_overlap
-            )
-            offset, (canvas_w, canvas_h) = compute_canvas_size(
-                global_H, (tile_h, tile_w)
-            )
-
-        # Apply offset to all transforms
-        adjusted_H = [offset @ H for H in global_H]
-
-        # Create canvas
-        canvas = np.zeros((canvas_h, canvas_w, 3), dtype=np.uint8)
-
-        # Create weight map for each tile (for blending)
-        border_w = max(30, int(min(tile_h, tile_w) * current_overlap * 0.5))
-        weight_template = create_weight_map((tile_h, tile_w), border_width=border_w)
-
-        for i in tqdm(range(n_tiles), desc="Blending tiles"):
-            H = adjusted_H[i]
-
-            # Calculate bounding box of the tile on the global canvas
-            corners = np.float64([[0, 0], [tile_w, 0], [tile_w, tile_h], [0, tile_h]])
-            transformed = cv2.perspectiveTransform(corners.reshape(-1, 1, 2), H).reshape(-1, 2)
-            
-            x_min, y_min = np.floor(transformed.min(axis=0)).astype(int)
-            x_max, y_max = np.ceil(transformed.max(axis=0)).astype(int)
-
-
-            # Clip against canvas size
-            x_min = max(0, x_min)
-            y_min = max(0, y_min)
-            x_max = min(canvas_w, x_max)
-            y_max = min(canvas_h, y_max)
-            
-            bb_w = x_max - x_min
-            bb_h = y_max - y_min
-            
-            if bb_w <= 0 or bb_h <= 0:
-                logger.warning(f"Tile {i} bounding box is invalid ({bb_w}x{bb_h}), skipping blend.")
-                continue
-
-            # Translate H to ROI's local coordinates
-            T_roi = np.array([
-                [1, 0, -x_min],
-                [0, 1, -y_min],
-                [0, 0, 1]
-            ], dtype=np.float64)
-            H_roi = T_roi @ H
-
-            # Warp tile to ROI space
-            warped = cv2.warpPerspective(
-                images[i], H_roi, (bb_w, bb_h),
-                flags=cv2.INTER_LINEAR,
-                borderMode=cv2.BORDER_CONSTANT,
-                borderValue=(0, 0, 0),
-            )
-
-            # Warp weight map
-            warped_weight = cv2.warpPerspective(
-                weight_template, H_roi, (bb_w, bb_h),
-                flags=cv2.INTER_LINEAR,
-                borderMode=cv2.BORDER_CONSTANT,
-                borderValue=0,
-            )
-
-            # Optional: Export warped tiles before blending
-            if export_tiles_dir:
-                tile_name = files[i].stem
-                tile_out_path = export_tiles_dir / f"tile_{i:03d}_{tile_name}.jpg"
-                save_image(warped, tile_out_path, quality=95)
-
-            # Extract canvas ROI
-            canvas_roi = canvas[y_min:y_max, x_min:x_max]
-
-            # Blend
-            if self.blend_mode == "multiband":
-                blended_roi = multiband_blend(canvas_roi, warped, warped_weight, levels=5)
-            else:
-                blended_roi = linear_blend(
-                    canvas_roi.astype(np.float32),
-                    warped.astype(np.float32),
-                    warped_weight,
-                ).astype(np.uint8)
-
-            # Inject blended ROI back to canvas
-            canvas[y_min:y_max, x_min:x_max] = blended_roi
-
-        # -- Step 5: Post-process --
-        logger.info("Step 5/5: Post-processing...")
-        result = postprocess(canvas, crop=True, enhance=True)
-
-        original_h, original_w = result.shape[:2]
-        
-        # Removed explicit resize so the mosaic retains its physical layout size
-        # result = cv2.resize(result, (tile_w, tile_h), interpolation=cv2.INTER_AREA)
 
         elapsed = time.time() - t_start
         logger.info(
-            f"=== Stitching complete: {result.shape[1]}x{result.shape[0]} "
+            f"=== Mosaic complete: {result.shape[1]}x{result.shape[0]} "
             f"({elapsed:.1f}s) ==="
         )
-        
+
         if return_metadata:
             metadata = {
                 "files": files,
-                "transforms": adjusted_H,
                 "tile_shape": (tile_h, tile_w),
-                "canvas_size": (canvas_w, canvas_h)
+                "canvas_size": (canvas_w, canvas_h),
+                "grid": (rows, cols),
+                "method": "raw_grid_placement",
             }
             return result, metadata
-            
+
         return result
 
     def stitch_all_folders(
         self,
         base_dir: Path,
         output_dir: Path,
-        export_tiles: bool = False,
         **kwargs,
     ) -> list[Path]:
         """Stitch all subfolders in a directory."""
@@ -517,21 +160,11 @@ class StitchingPipeline:
 
         for folder in subfolders:
             try:
-                # Setup tile export directory if requested
-                folder_export_dir = None
-                if export_tiles:
-                    folder_export_dir = output_dir / f"tiles_{folder.name}"
-
-                result = self.stitch_folder(
-                    folder, 
-                    export_tiles_dir=folder_export_dir,
-                    **kwargs
-                )
+                result = self.stitch_folder(folder, **kwargs)
                 out_path = output_dir / f"{folder.name}_mosaic.jpg"
                 save_image(result, out_path, quality=95)
                 output_paths.append(out_path)
             except Exception as e:
-                logger.error(f"Failed to stitch {folder.name}: {e}")
+                logger.error(f"Failed: {folder.name}: {e}")
 
-        logger.info(f"Completed: {len(output_paths)}/{len(subfolders)} mosaics")
         return output_paths

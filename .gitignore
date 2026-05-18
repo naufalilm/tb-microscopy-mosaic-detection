@@ -1,25 +1,32 @@
-# Python-generated files
+# Virtual environment
+.venv/
 __pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
+*.pyc
 
-# Virtual environments
-.venv
-
-# Agent AI
-.agents
-
-# Data and Models
-datasets/
-models/
+# Dataset (too large for GitHub)
+subset_20/
+dataset original/
 projects_output/
-output/
-output_split/
-runs/
-traced_model.pt
 
-# Logs
+# Model weights (use Git LFS or download separately)
+models/*.pt
+
+# IDE
+.kiro/
+.vscode/
+*.code-workspace
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python
+*.egg-info/
+dist/
+build/
+
+# Logs & temp
+runs/
 *.log
+matching_output/
+classification_results/

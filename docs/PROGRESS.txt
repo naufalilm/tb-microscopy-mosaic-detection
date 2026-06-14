@@ -1,6 +1,6 @@
 ================================================================
 PROGRESS TUGAS AKHIR - TB Microscopy Mosaic & AFB Detection
-Last Update: 19 Mei 2026
+Last Update: 25 Mei 2026
 ================================================================
 
 JUDUL: Pipeline Otomatis untuk Mosaic Gambar Mikroskop dan Deteksi Bakteri TBC
@@ -40,6 +40,141 @@ STEP YANG SUDAH SELESAI:
     - Model size: 22.5MB
     - File: models/best_afb_yolov8.pt
 
+[✅] 4B. Retrain YOLOv8s v3 (Dataset Tambahan TB 3+)
+    - Tanggal: 22-23 Mei 2026
+    - Dataset Roboflow: Version 3 "tambahan dataset 81"
+    - Source images: 854
+    - Augmented version: 2,050 images (3x)
+    - Split: Train 1,794 | Valid 171 | Test 85
+    - Bounding boxes AFB: 3,134
+    - Model: YOLOv8s
+    - GPU: Tesla T4
+    - Epochs: 131/200 (early stop patience=30)
+    - Best epoch: 101
+    - Validation Precision: 0.520
+    - Validation Recall: 0.521
+    - Validation mAP50: 0.496
+    - Validation mAP50-95: 0.191
+    - Test Precision: 0.528
+    - Test Recall: 0.495
+    - Test mAP50: 0.474
+    - Test mAP50-95: 0.181
+    - Model size: 22.5MB
+    - File final: /content/drive/MyDrive/TA_AFB/runs_afb/yolov8s_afb_v3/weights/best.pt
+    - Rencana file lokal: models/best_afb_yolov8s_v3.pt
+    - Status: DIPILIH sebagai model final aplikasi
+
+    Perbandingan dengan model lama:
+    - Bounding boxes: 1,429 -> 3,134 (+1,705 / 2.19x)
+    - Source images: 772 -> 854 (+82)
+    - Augmented images: 1,854 -> 2,050 (+196)
+    - Precision: 0.442 -> 0.520 (+0.078)
+    - Recall: 0.496 -> 0.521 (+0.025)
+    - mAP50: 0.398 -> 0.496 (+0.098)
+
+    Analisis:
+    - Penambahan data TB 3+ meningkatkan precision paling besar.
+    - Model lebih jarang salah mendeteksi objek non-AFB sebagai AFB.
+    - Recall ikut naik dan hasil test split masih stabil.
+    - YOLOv8s v3 dipilih sebagai model final karena lebih ringan, stabil, dan lebih baik dari percobaan awal YOLO11m.
+    - Cocok untuk integrasi Streamlit karena ukuran model kecil dan inference sekitar 6.5-9.9 ms/image di GPU T4.
+
+[✅] 4C. Eksperimen Pendukung Dataset Balance dan YOLOv12s (Catatan Internal)
+    - Tanggal: 25 Mei 2026
+    - Tujuan: mengecek apakah pengurangan data null/background dan arsitektur YOLOv12s
+      dapat meningkatkan performa deteksi AFB.
+    - Catatan penting: eksperimen ini digunakan sebagai bahan pertimbangan internal,
+      bukan sebagai perbandingan utama di Bab 4.
+
+    Distribusi dataset Roboflow v3 sebelum balancing:
+    - Train: 1,794 images | ada AFB 742 | null 1,052 | boxes 6,717
+    - Valid: 171 images | ada AFB 67 | null 104 | boxes 511
+    - Test: 85 images | ada AFB 33 | null 52 | boxes 378
+    - Total: 2,050 images | ada AFB 842 (41.07%) | null 1,208 (58.93%)
+    - Rasio AFB:null = 1:1.43
+
+    Dataset balanced35 di Colab:
+    - Path: /content/TA_Mosaic-Microscopic-Images-3_balanced35
+    - Train: 1,141 images | ada AFB 742 | null dipakai 399 (34.97%)
+    - Valid: 103 images | ada AFB 67 | null dipakai 36 (34.95%)
+    - Test: 50 images | ada AFB 33 | null dipakai 17 (34.00%)
+    - Roboflow tidak dihapus/diubah; balancing hanya membuat salinan lokal di Colab.
+
+    Hasil YOLOv8s pada dataset balanced35:
+    - Model: YOLOv8s
+    - Epochs: 100/200 (early stop patience=30)
+    - Best epoch: 70
+    - Validation Precision: 0.513
+    - Validation Recall: 0.485
+    - Validation mAP50: 0.494
+    - Validation mAP50-95: 0.189
+    - Counting valid: GT 511 | Pred 520 | MAE all 2.437 | MAE positive 3.687 | Bias +0.087
+    - Counting test: GT 378 | Pred 343 | MAE all 2.220 | MAE positive 3.273 | Bias -0.700
+    - Kesimpulan: balancing null/background saja tidak menaikkan mAP secara signifikan.
+
+    Hasil YOLOv12s pada dataset balanced35:
+    - Model: YOLOv12s
+    - Epochs: 141/200 (early stop patience=30)
+    - Best epoch: 111
+    - Validation Precision: 0.507
+    - Validation Recall: 0.524
+    - Validation mAP50: 0.498
+    - Validation mAP50-95: 0.197
+    - Test Precision: 0.492
+    - Test Recall: 0.550
+    - Test mAP50: 0.477
+    - Test mAP50-95: 0.192
+    - Test inference: 29.2 ms/image
+    - Counting valid: GT 511 | Pred 407 | MAE all 2.369 | MAE positive 3.582 | Bias -1.010
+    - Counting test: GT 378 | Pred 218 | MAE all 4.000 | MAE positive 6.000 | Bias -3.200
+    - Kesimpulan: YOLOv12s sedikit menaikkan recall/mAP50-95, tetapi counting test
+      lebih buruk dan inference lebih lambat.
+
+    Hasil YOLOv8s v5 low-augmentation pada dataset balanced35:
+    - Model: YOLOv8s
+    - Tujuan: mengurangi augmentasi agar warna/struktur AFB tidak terlalu berubah.
+    - Setting utama: imgsz 640, batch 16, mosaic 0.3, close_mosaic 20,
+      hsv_h 0.003, hsv_s 0.15, hsv_v 0.15, erasing 0.0, auto_augment None.
+    - Epochs: 86/200 (early stop patience=30)
+    - Best epoch: 56
+    - Validation Precision: 0.544
+    - Validation Recall: 0.550
+    - Validation mAP50: 0.534
+    - Validation mAP50-95: 0.190
+    - Test Precision: 0.522
+    - Test Recall: 0.479
+    - Test mAP50: 0.455
+    - Test mAP50-95: 0.162
+    - Counting valid: GT 511 | Pred 490 | MAE all 2.146 | MAE positive 3.179 | Bias -0.204
+    - Counting test: GT 378 | Pred 273 | MAE all 3.700 | MAE positive 5.424 | Bias -2.100
+    - Kesimpulan: validation mAP50 paling tinggi, tetapi performa test dan counting
+      lebih buruk sehingga tidak dipilih sebagai model utama.
+
+    Hasil YOLOv8s v6 img800 low-augmentation pada dataset balanced35:
+    - Model: YOLOv8s
+    - Tujuan: mengecek apakah resolusi input lebih besar membantu deteksi AFB kecil.
+    - Setting utama: imgsz 800, batch 8, epochs 80, patience 20,
+      mosaic 0.2, close_mosaic 30, hsv_h 0.003, hsv_s 0.12, hsv_v 0.12.
+    - VRAM test: imgsz 800 batch 8 aman di Tesla T4, sekitar 3.0 GB pada 1 epoch.
+    - Epochs: 59/80 (early stop patience=20)
+    - Best epoch: 39
+    - Validation Precision: 0.504
+    - Validation Recall: 0.523
+    - Validation mAP50: 0.498
+    - Validation mAP50-95: 0.191
+    - Kesimpulan: peningkatan imgsz ke 800 tidak menaikkan metrik secara stabil
+      dibanding imgsz 640, waktu training lebih lama, sehingga tidak dilanjutkan
+      sebagai kandidat final.
+
+    Keputusan:
+    - Model utama projek tetap YOLOv8s v3.
+    - YOLOv8s v3 dipakai karena lebih stabil untuk pipeline aplikasi, inference lebih cepat,
+      dan sudah menjadi model final pada evaluasi dataset_tes.
+    - YOLOv8s v4 balanced35 menjadi eksperimen internal terbaik untuk counting test,
+      tetapi perlu diuji lagi pada dataset_tes sebelum bisa dipertimbangkan mengganti v3.
+    - YOLOv12s, v5 low-augmentation, dan v6 img800 disimpan sebagai catatan eksperimen
+      jika ditanyakan saat sidang, tetapi tidak dimasukkan sebagai perbandingan utama penelitian.
+
 [✅] 5. Streamlit Web App
     - Upload tiles → Mosaic → YOLO detect per tile → Results
     - Klasifikasi: Negative (0 AFB) / Positive (ada AFB)
@@ -60,24 +195,253 @@ STEP YANG SUDAH SELESAI:
     - Update README.md, pyproject.toml, requirements.txt
 
 
-LANGKAH OPSIONAL (Jika Ada Waktu):
-===================================
+LANGKAH SELANJUTNYA (PRIORITAS):
+=================================
 
-[ ] Improve model accuracy (tambah labeling, retrain)
-[ ] Deploy ke Streamlit Cloud
-[ ] Annotated mosaic (bounding box di mosaic besar)
-[ ] Summary table per tile
+[⏳] 8. Improve Model (Catatan Bimbingan Dosen)
+    
+    A. ANALISIS DATASET SAAT INI:
+    ─────────────────────────────
+    Dataset di Roboflow:
+    - Total images uploaded: 772
+    - Ada AFB (berlabel bounding box): 267 gambar (1,429 boxes)
+    - Tanpa AFB (null/kosong): 505 gambar
+    - Augmented version: 1,854 images (3x)
+    
+    Masalah:
+    - Data berlabel TERLALU SEDIKIT (267 gambar)
+    - Ratio AFB:null = 1:1.9 (terlalu banyak null)
+    - mAP50 hanya 0.398 (target minimal 0.60)
+
+    Update 23 Mei 2026:
+    - Tambahan anotasi TB 3+ sudah masuk Roboflow Version 3.
+    - Bounding boxes naik dari 1,429 menjadi 3,134.
+    - YOLOv8s v3 sudah dilatih ulang di Colab dan disimpan permanen di Google Drive.
+    - Validation mAP50 naik dari 0.398 menjadi 0.496.
+    - Validation precision naik dari 0.442 menjadi 0.520.
+    - Validation recall naik dari 0.496 menjadi 0.521.
+    - Test split Roboflow v3: Precision 0.528, Recall 0.495, mAP50 0.474, mAP50-95 0.181.
+    - Percobaan awal YOLO11m sampai sekitar epoch 53 belum mengalahkan YOLOv8s v3 (mAP50 sementara sekitar 0.436) dan runtime reset.
+    - Keputusan: YOLO11m tidak dilanjutkan, YOLOv8s v3 dipakai sebagai model final.
+    
+    B. RENCANA TAMBAH DATA:
+    ───────────────────────
+    - Auto-annotate: Pakai model sekarang untuk label data baru otomatis
+    - Target: 500-1000 gambar berlabel (dari 267 → 500+)
+    - Source: dataset original/ (folder yang belum dipakai)
+    - Upload ke Roboflow sebagai pre-annotated
+    
+    C. HASIL RETRAIN DAN PEMILIHAN MODEL:
+    ───────────────────
+    - Model final: YOLOv8s v3
+    - Epochs: 131/200 (early stopping)
+    - Best epoch: 101
+    - Alasan: metrik lebih baik dari model lama, ukuran kecil, inference cepat, dan cocok untuk Streamlit.
+    - Target mAP50 > 0.60 belum tercapai, tetapi model sudah meningkat signifikan dari baseline awal.
+
+    Catatan eksperimen model:
+    - Model utama laporan dan aplikasi: YOLOv8s v3.
+    - YOLOv8s lama hanya dipakai sebagai baseline progres internal.
+    - YOLO11m dan YOLOv12s dicoba sebagai eksperimen pendukung, tetapi tidak dipakai final.
+    - Bab 4 tidak difokuskan sebagai studi perbandingan model; Bab 4 fokus pada
+      hasil model final YOLOv8s v3 di pipeline mosaic dan dataset_tes.
+    
+    D. DATA TEST UNTUK STREAMLIT (UNSEEN - JANGAN DI-TRAIN):
+    ─────────────────────────────────────────────────────────
+    - Sisihkan 2-3 folder Positive (300 tiles each) → KHUSUS demo
+    - Sisihkan 1-2 folder Negative (300 tiles each) → KHUSUS demo
+    - Data ini TIDAK BOLEH masuk ke Roboflow/training
+    - Ini yang ditunjukkan ke dosen saat demo
+    - Untuk Bab 4: tabel hasil deteksi per folder (300 tiles)
+
+[✅] 9. Buat Tabel Hasil Per Folder (Bab 4)
+    - Script: evaluate_all.py
+    - Command: uv run python evaluate_all.py --dataset "dataset_tes" --max-tiles 20 --output tes_output
+
+    SKEMA PENGUJIAN BAB 4 (dataset_tes/):
+    ─────────────────────────────────────
+    Dataset: dataset_tes/ (UNSEEN - tidak pernah di-train)
+    
+    Komposisi:
+    - 3 folder Negative (20 tiles each)
+    - 9 folder Positive: 3x TB 1+, 3x TB 2+, 3x TB 3+ (20 tiles each)
+    - Total: 12 folder, 240 tiles
+    
+    Sample yang diuji:
+    ┌────┬──────────────────┬──────────┬──────────┐
+    │ No │ Sample ID        │ Kelas    │ Severity │
+    ├────┼──────────────────┼──────────┼──────────┤
+    │  1 │ 25014002A-360    │ Negative │ -        │
+    │  2 │ 25014002B-360    │ Negative │ -        │
+    │  3 │ 25049001A_20     │ Negative │ -        │
+    │  4 │ 25023301A-420    │ Positive │ TB 1+    │
+    │  5 │ 25070602A154     │ Positive │ TB 1+    │
+    │  6 │ 25080301B201     │ Positive │ TB 1+    │
+    │  7 │ 25001101B-205    │ Positive │ TB 2+    │
+    │  8 │ 25005201A-230    │ Positive │ TB 2+    │
+    │  9 │ 25007901A-286    │ Positive │ TB 2+    │
+    │ 10 │ 25000901A1-203   │ Positive │ TB 3+    │
+    │ 11 │ 25008101A1-295   │ Positive │ TB 3+    │
+    │ 12 │ 25009801B12-309  │ Positive │ TB 3+    │
+    └────┴──────────────────┴──────────┴──────────┘
+    
+    HASIL PENGUJIAN (Model: YOLOv8s, conf=0.25):
+    ┌────┬──────────────────┬──────────┬───────┬─────┬──────────┬───────┐
+    │ No │ Sample ID        │ Kelas    │ Tiles │ AFB │ Prediksi │ Benar │
+    ├────┼──────────────────┼──────────┼───────┼─────┼──────────┼───────┤
+    │  1 │ 25014002A-360    │ Negative │  20   │   0 │ Negative │  ✓    │
+    │  2 │ 25014002B-360    │ Negative │  20   │   0 │ Negative │  ✓    │
+    │  3 │ 25049001A_20     │ Negative │  20   │   0 │ Negative │  ✓    │
+    │  4 │ 25023301A-420    │ TB 1+    │  20   │  18 │ Positive │  ✓    │
+    │  5 │ 25070602A154     │ TB 1+    │  20   │   3 │ Positive │  ✓    │
+    │  6 │ 25080301B201     │ TB 1+    │  20   │   1 │ Positive │  ✓    │
+    │  7 │ 25001101B-205    │ TB 2+    │  20   │  72 │ Positive │  ✓    │
+    │  8 │ 25005201A-230    │ TB 2+    │  20   │   0 │ Negative │  ✗    │
+    │  9 │ 25007901A-286    │ TB 2+    │  20   │  57 │ Positive │  ✓    │
+    │ 10 │ 25000901A1-203   │ TB 3+    │  20   │ 252 │ Positive │  ✓    │
+    │ 11 │ 25008101A1-295   │ TB 3+    │  20   │  65 │ Positive │  ✓    │
+    │ 12 │ 25009801B12-309  │ TB 3+    │  20   │ 650 │ Positive │  ✓    │
+    └────┴──────────────────┴──────────┴───────┴─────┴──────────┴───────┘
+    
+    METRIK:
+    - Accuracy:  91.7% (11/12)
+    - Precision: 1.0000 (0 false positive)
+    - Recall:    0.8889 (1 false negative)
+    - F1-Score:  0.9412
+    
+    Confusion Matrix:
+              Pred Pos  Pred Neg
+        Pos      8        1      (FN: 25005201A-230)
+        Neg      0        3
+    
+    ANALISIS:
+    - Model sempurna untuk Negative (0 false positive)
+    - TB 3+ terdeteksi sangat baik (65-650 AFB per 20 tiles)
+    - TB 1+ terdeteksi meski sedikit (1-18 AFB per 20 tiles)
+    - 1 False Negative: 25005201A-230 (TB 2+) → 0 AFB terdeteksi
+      → Kemungkinan: bakteri di tiles lain yg tidak terambil,
+         atau model belum cukup sensitif untuk density rendah
+    
+    OUTPUT:
+    - tes_output/results_table.csv
+    - tes_output/summary.txt
+    - tes_output/mosaic/ (12 gambar mosaic asli)
+    - tes_output/mosaic_detected/ (12 gambar mosaic + bounding box)
+    - tes_output/crops/ (crop bakteri per folder)
+
+    UPDATE EVALUASI FINAL v3_2 (23 Mei 2026):
+    --------------------------------------------------
+    Setelah pengecekan visual, sample 25080301B201 dikeluarkan karena
+    secara visual tidak terlihat AFB sehingga tidak valid sebagai data Positive.
+    Sample tersebut diganti dengan 25008501A2-299.
+
+    Dataset final untuk Bab 4:
+    - 10 folder Negative x 20 tiles = 200 tiles
+    - 10 folder Positive x 20 tiles = 200 tiles
+    - Total: 20 folder, 400 tiles
+    - Label evaluasi: binary Negative / Positive
+    - Severity tidak dipakai sebagai kelas evaluasi karena dataset tidak
+      dibagi ulang berdasarkan Scanty / 1+ / 2+ / 3+.
+
+    Output evaluasi final:
+    - Folder output: tes_output_v3_2/
+    - Model: models/best_afb_yolov8s_v3.pt
+    - Confidence: 0.25
+    - Total samples: 20
+    - Accuracy: 100.0%
+    - TP: 10 | FP: 0 | FN: 0 | TN: 10
+    - Precision: 1.0000
+    - Recall: 1.0000
+    - F1-Score: 1.0000
+    - Total time: 259.4s
+    - Average time: 12.98s/sample
+
+    Detail penting:
+    - Semua Negative terdeteksi sebagai Negative dengan 0 AFB.
+    - Semua Positive terdeteksi sebagai Positive.
+    - Positive dengan AFB rendah:
+      25070602A154 = 7 AFB, 25005201A-230 = 9 AFB,
+      25023301A-420 = 20 AFB.
+    - Positive dengan AFB tinggi:
+      25008501A2-299 = 1,295 AFB,
+      25009801B12-309 = 1,442 AFB.
+    - Hasil ini menjadi evaluasi final sementara untuk Bab 4.
+
+    UPDATE EVALUASI v11 (11 Juni 2026) - DATASET_TES DIPERLUAS 50 FOLDER:
+    --------------------------------------------------
+    Evaluasi ulang pada dataset_tes versi diperluas (50 folder) memakai model
+    final YOLOv8s v3 dan max_det dinaikkan ke 3000 agar tile padat (TB 3+)
+    tidak terpotong di limit default YOLO (300 deteksi per gambar).
+
+    Setting:
+    - Folder output: tes_output_v11/
+    - Model: models/best_afb_yolov8s_v3.pt
+    - Confidence: 0.25 | imgsz: 640 (default) | max_det: 3000
+    - Dataset: dataset_tes (50 folder, 20 tiles per folder = 1000 tiles)
+    - Komposisi: 25 Negative + 25 Positive
+
+    Hasil:
+    - Total samples: 50
+    - Accuracy: 98.0%
+    - TP: 25 | FP: 1 | FN: 0 | TN: 24
+    - Precision: 0.9615
+    - Recall: 1.0000
+    - F1-Score: 0.9804
+    - Total time: 598.3s (avg 12.0s/folder, inference CPU)
+
+    Confusion Matrix:
+              Pred Pos  Pred Neg
+        Pos      25        0      (tidak ada false negative)
+        Neg       1       24      (FP: 25012301B-356E, hanya 1 AFB marginal)
+
+    Detail penting:
+    - Recall 1.0 pada level sampel: semua 25 sampel Positive terdeteksi Positive
+      (tidak ada pasien positif yang terlewat).
+    - Satu-satunya kesalahan: 25012301B-356E (Negative) terdeteksi 1 AFB tunggal
+      sehingga diklasifikasikan Positive. Deteksi marginal (kemungkinan artefak).
+      Dengan ambang counting minimal (mis. Positif jika >= 2 AFB), FP ini hilang
+      dan akurasi menjadi 100%.
+    - Rentang AFB pada sampel Positive: 1 s/d 3187 per 20 tiles.
+    - Efek max_det=3000 paling terlihat pada sampel sangat padat, contoh
+      25005401B6-240A: 677 (max_det 300) -> 3187 (max_det 3000).
+
+    Catatan perbandingan terhadap model lama (run v10, model v1 best_afb_yolov8.pt):
+    - Metrik sample-level sama (Acc 98.0%, P 0.9615, R 1.0, F1 0.9804),
+      tetapi v3 (v11) mendeteksi 2-5x lebih banyak AFB pada sampel padat,
+      memperbaiki 1 FP marginal v1, dan lebih cepat (598s vs 1054s).
+    - v11 (YOLOv8s v3) ditetapkan sebagai hasil evaluasi final Bab 4.
+      v10 hanya run pembanding memakai model lama, tidak dipakai di laporan.
+
+[⏳] 10. Auto-Annotation (Catatan Dosen Pembimbing 2)
+    - Dosen 2 tidak mau labeling manual
+    - Solusi: Pakai model sekarang untuk auto-label
+    - Review cepat (koreksi yang jelas salah saja)
+    - Ini sekaligus menambah data untuk improve model
 
 
-CATATAN BIMBINGAN DOSEN:
-========================
+CATATAN BIMBINGAN DOSEN (UPDATE):
+=================================
 
+Dosen Pembimbing 1:
 1. ✅ Ganti ke deteksi bakteri (bounding box)
-2. ✅ Klasifikasi Negative/Positive berdasarkan ada/tidaknya bakteri
+2. ✅ Klasifikasi Negative/Positive
 3. ✅ Confidence score dihapus
 4. ✅ Diagram pie chart
 5. ✅ Download hasil crop bakteri
 6. ✅ Pakai YOLO
+7. ⏳ Buat tabel hasil setiap folder (300 tiles)
+8. ✅ Naikkan hasil model dari baseline (mAP50 0.398 -> 0.496; target >0.60 belum tercapai)
+
+Dosen Pembimbing 2:
+9. ⏳ Anotasi secara otomatis (tidak mau manual)
+
+
+LANGKAH OPSIONAL (Jika Ada Waktu):
+===================================
+
+[ ] Deploy ke Streamlit Cloud
+[ ] Annotated mosaic (bounding box di mosaic besar)
+[ ] Tambahkan ringkasan keterbatasan model final YOLOv8s v3 dan alasan pemilihan model
 
 
 KEPUTUSAN TEKNIS:
@@ -132,5 +496,127 @@ uv run python -m src.main -i "subset_20/Positive/TB 1+/25001001B-204" -o "output
 
 # Mosaic semua subfolder
 uv run python -m src.main -i "subset_20/Negative" -o "output" --all --no-enhance
+
+# Evaluasi Bab 4 (dataset_tes, 20 tiles)
+uv run python evaluate_all.py --dataset "dataset_tes" --max-tiles 20 --output tes_output
+
+# Evaluasi 300 tiles
+uv run python evaluate_all.py --dataset "data_300-mosaic" --output hasil_output_300
+
+
+================================================================
+CHANGELOG / TIMELINE PROGRESS
+================================================================
+
+[Minggu 1-2] Januari 2026 — Setup & Eksplorasi
+─────────────────────────────────────────────────
+- Setup projek Python (uv, pyproject.toml)
+- Eksplorasi dataset mikroskop (3072x2304 px, ZN staining)
+- Riset metode stitching: feature-based vs grid placement
+- Kesimpulan: tiles TIDAK ada overlap → feature matching tidak applicable
+- Keputusan: RAW grid placement
+
+[Minggu 3-4] Februari 2026 — Pipeline Mosaic
+─────────────────────────────────────────────────
+- Implementasi pipeline stitching (src/pipeline.py)
+- Awalnya: feature matching (SIFT/LoFTR) + homography + blending
+- Masalah: tiles tidak punya overlap, feature matching gagal
+- Pivot: RAW grid placement (direct tile placement)
+- Tambah: luminance normalization, edge feathering, seam smoothing
+- Kemudian disederhanakan: RAW only (no processing) untuk preservasi warna
+- Output: 74 mosaics dari subset_20/
+
+[Minggu 5-6] Maret 2026 — Labeling & Training v1
+─────────────────────────────────────────────────
+- Upload 772 tiles ke Roboflow
+- Labeling manual: 267 gambar, 1,429 bounding boxes AFB
+- Training YOLOv8s di Google Colab (Tesla T4)
+- Hasil v1: mAP50 = 0.398, Precision = 0.442, Recall = 0.496
+- Model disimpan: models/best_afb_yolov8.pt (22.5MB)
+
+[Minggu 7-8] April 2026 — Streamlit Web App
+─────────────────────────────────────────────────
+- Buat app_streamlit.py (upload → mosaic → detect → results)
+- Fitur: pie chart, crop bakteri, download ZIP, download report
+- Session state agar hasil tidak hilang saat download
+- Demo ke dosen: feedback positif, minta tambah fitur
+
+[Minggu 9-10] April-Mei 2026 — Feedback Dosen & Cleanup
+─────────────────────────────────────────────────
+- Ganti dari classification → object detection (bounding box)
+- Hapus confidence score (permintaan dosen 1)
+- Tambah download crop bakteri
+- Project cleanup: hapus kode lama (YOLOv7, classification)
+- Simplify pipeline.py (RAW grid only)
+- Buat demo_feature_matching.py (bukti tiles tidak ada overlap)
+
+[Minggu 11] 19-21 Mei 2026 — Evaluasi Bab 4 & Improve Model
+─────────────────────────────────────────────────
+- Buat evaluate_all.py (batch evaluation script)
+- Siapkan dataset_tes/ (12 folder unseen: 3 Neg + 9 Pos)
+- Hasil evaluasi: Accuracy 91.7%, Precision 1.0, Recall 0.889
+- Tambah fitur: select folder (selectbox), annotated mosaic
+- Update Streamlit: upload files + select folder mode
+
+[Minggu 12] 22-23 Mei 2026 — Retrain v3 (Tambah Data TB 3+)
+─────────────────────────────────────────────────
+- Tambah anotasi TB 3+ ke Roboflow (81 gambar baru)
+- Roboflow Version 3: 854 source images, 3,134 bounding boxes
+- Retrain YOLOv8s v3: mAP50 naik 0.398 → 0.496 (+24.6%)
+- Precision naik: 0.442 → 0.520
+- Recall naik: 0.496 → 0.521
+- Percobaan awal YOLO11m tidak dilanjutkan karena belum mengalahkan YOLOv8s v3 dan runtime reset
+- Keputusan final: YOLOv8s v3 dipakai sebagai model aplikasi
+
+[Minggu 13] 25 Mei 2026 — Eksperimen Internal Balance Dataset dan YOLOv12s
+─────────────────────────────────────────────────
+- Analisis distribusi Roboflow v3: 2,050 images, 842 ada AFB, 1,208 null/background.
+- Membuat salinan balanced35 di Colab dengan null/background sekitar 35% per split.
+- Training YOLOv8s balanced35: validation mAP50 0.494, mAP50-95 0.189.
+- Training YOLOv12s balanced35: validation mAP50 0.498, mAP50-95 0.197.
+- Test YOLOv12s balanced35: Precision 0.492, Recall 0.550, mAP50 0.477, mAP50-95 0.192.
+- Counting test YOLOv8s balanced35: MAE all 2.220, MAE positive 3.273, Bias -0.700.
+- Counting test YOLOv12s balanced35: MAE all 4.000, MAE positive 6.000, Bias -3.200.
+- Keputusan: YOLOv12s tidak dipakai sebagai model utama karena counting test lebih buruk
+  dan inference lebih lambat. Model final tetap YOLOv8s v3.
+- Eksperimen YOLOv8s v5 low-augmentation: validation mAP50 naik ke 0.534,
+  tetapi test mAP50 turun ke 0.455 dan counting test memburuk (MAE all 3.700).
+- Eksperimen YOLOv8s v6 imgsz 800: aman di VRAM T4 dengan batch 8, tetapi validation
+  mAP50 hanya 0.498 dan tidak lebih baik dari imgsz 640.
+- Kesimpulan sementara: bottleneck utama kemungkinan bukan hanya resolusi/augmentasi,
+  tetapi kualitas-jumlah anotasi, ukuran objek AFB yang sangat kecil, dan perbedaan
+  antara evaluasi object-level mAP dengan evaluasi sample-level Positive/Negative.
+
+[Selanjutnya] — Rencana
+─────────────────────────────────────────────────
+- [ ] Download best.pt dari Google Drive dan simpan lokal sebagai models/best_afb_yolov8s_v3.pt
+- [ ] Update path model di Streamlit/evaluate_all ke model v3
+- [ ] Auto-annotation untuk tambah data jika masih diperlukan (saran dosen 2)
+- [ ] Evaluasi 300 tiles per folder (data_300-mosaic)
+- [ ] Finalisasi Bab 4 (tabel, grafik, analisis)
+
+
+================================================================
+GROWTH SUMMARY
+================================================================
+
+Model Performance:
+  v1 (Mar 2026): mAP50 = 0.398 | P = 0.442 | R = 0.496
+  v3 (Mei 2026): mAP50 = 0.496 | P = 0.520 | R = 0.521
+  Improvement:   mAP50 +24.6%  | P +17.6%  | R +5.0%
+
+Dataset Growth:
+  v1: 772 images, 267 labeled, 1,429 boxes
+  v3: 854 images, 348 labeled, 3,134 boxes (+119.3% boxes)
+
+Pipeline Evolution:
+  v0: Feature matching + homography + blending (gagal, no overlap)
+  v1: RAW grid + luminance norm + feathering + seam smoothing
+  v2: RAW grid only (no processing, preservasi warna diagnostik)
+
+App Features:
+  v1: Upload files → mosaic → basic result
+  v2: + Pie chart, crop download, report download
+  v3: + Select folder, annotated mosaic, batch evaluation
 
 ================================================================

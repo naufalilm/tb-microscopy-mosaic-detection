@@ -1,81 +1,81 @@
-# 🔬 TB Microscopy Mosaic & AFB Detection
+# TB Microscopy Mosaic & AFB Detection
 
-Pipeline otomatis untuk membuat mosaic gambar mikroskop dan mendeteksi bakteri AFB (Acid-Fast Bacilli) menggunakan YOLOv8.
+Kode program untuk pipeline otomatis deteksi bakteri AFB pada citra mikroskop sputum dan penyusunan mosaik Field of View (FoV).
+
+Branch ini merepresentasikan versi setelah revisi: pengujian ditambah dari 20 citra menjadi 100 citra/FoV per sampel.
 
 ## Pipeline
 
+```text
+Folder sampel -> Deteksi AFB per FoV (YOLOv8) -> Hitung AFB -> Mosaik grid -> Hasil Negatif/Positif
 ```
-Upload 20 Tiles → Mosaic (Grid Placement) → YOLOv8 Detection → Hasil (Neg/Pos)
-```
 
-## Fitur
+## Fitur Utama
 
-- **Mosaic Pipeline**: RAW grid placement (tanpa processing, preservasi warna bakteri)
-- **AFB Detection**: YOLOv8s trained on microscopy tiles
-- **Web App**: Streamlit interface untuk upload, detect, dan download hasil
-- **Klasifikasi**: Negative (0 AFB) / Positive (ada AFB)
+- Deteksi AFB per citra/FoV menggunakan YOLOv8s.
+- Penyusunan mosaik berbasis grid tanpa overlap.
+- Pengujian batch 20 citra menggunakan `evaluate_all.py`.
+- Pengujian revisi 100 citra/FoV menggunakan `test_100_tiles.py`.
+- Web app Streamlit untuk upload citra, deteksi, mosaik, grafik jumlah AFB, dan download crop.
 
-## Quick Start
+## Cara Menjalankan
 
 ```bash
-# Install dependencies
+# Install dependency
 uv sync
 
 # Jalankan web app
 uv run streamlit run app_streamlit.py --server.headless true
 
-# Buka http://localhost:8501
-```
-
-## Mosaic CLI
-
-```bash
 # Mosaic satu folder
-uv run python -m src.main --input "subset_20/Positive/TB 1+/25001001B-204" --output "output" --no-enhance
+uv run python -m src.main --input "subset_20/Positive/TB 1+/25001001B-204" --output "output" --no-enhance --overlap 0
 
-# Mosaic semua subfolder
-uv run python -m src.main --input "subset_20/Positive/TB 1+" --output "output" --all --no-enhance
+# Evaluasi 20 citra/FoV
+uv run python evaluate_all.py --dataset "dataset_tes" --max-tiles 20 --output tes_output_v11
+
+# Evaluasi revisi 100 citra/FoV
+uv run python test_100_tiles.py
 ```
 
-## Struktur Projek
+## Struktur Kode
 
-```
-├── app_streamlit.py          # Web app (Streamlit)
-├── train_yolov8_afb.ipynb    # Training notebook (Google Colab)
-├── demo_feature_matching.py  # Bukti tiles tidak ada kesamaan
-├── src/
-│   ├── main.py               # CLI mosaic
-│   ├── pipeline.py           # Mosaic orchestrator (RAW grid)
-│   ├── preprocessing.py      # Load tiles, sorting
-│   ├── postprocessing.py     # Crop borders
-│   └── utils.py              # Helper functions
-├── models/
-│   └── best_afb_yolov8.pt   # YOLO model weights
-├── subset_20/                # Dataset tiles (37 Neg + 37 Pos)
-├── projects_output/Mosaic/   # Hasil mosaic
-└── .streamlit/               # Streamlit config
+```text
+app_streamlit.py                 Web app Streamlit
+evaluate_all.py                  Evaluasi batch 20 citra/FoV
+test_100_tiles.py                Evaluasi revisi 100 citra/FoV
+src/main.py                      CLI mosaik
+src/pipeline.py                  Pipeline penyusunan mosaik
+src/preprocessing.py             Load dan sorting citra
+src/postprocessing.py            Post-processing mosaik
+src/utils.py                     Fungsi bantu
+notebooks/1_train_yolov8_afb.ipynb
+models/best_afb_yolov8s_v3.pt    Model final YOLOv8s
+models/best_afb_yolov8.pt        Model baseline
 ```
 
-## Dataset
+## Revisi 100 FoV
 
-- **Negative**: 37 folders × 20 tiles = 740 tiles
-- **Positive**: 37 folders × 20 tiles = 740 tiles (TB 1+, 2+, 3+)
-- **Total**: 74 folders, 1480 tiles, 74 mosaics
+Script `test_100_tiles.py` digunakan untuk memenuhi revisi pengujian 100 FoV per sampel. Script ini:
+
+- mengambil 100 citra dari satu folder sampel;
+- menjalankan deteksi AFB pada setiap citra;
+- menghitung total AFB dan jumlah FoV yang mengandung AFB;
+- menyusun mosaik 10 x 10;
+- menyimpan mosaik asli, mosaik dengan bounding box, crop AFB, CSV, dan ringkasan.
+
+Data, output hasil, PDF laporan, dan file besar lain disimpan di Google Drive, bukan di GitHub.
 
 ## Model
 
-- **Architecture**: YOLOv8s (small)
-- **Class**: AFB (1 class)
-- **Training**: Google Colab (Tesla T4 GPU)
-- **Dataset**: 1,854 images (Roboflow augmented)
-- **mAP50**: 0.398
-- **Precision**: 0.442
-- **Recall**: 0.496
+- Arsitektur: YOLOv8s
+- Kelas deteksi: AFB
+- File model final: `models/best_afb_yolov8s_v3.pt`
+- Confidence default: `0.25`
+- `max_det`: `3000`
+- `imgsz`: `640`
 
-## Tech Stack
+## Catatan Teknis
 
-- Python 3.10+
-- YOLOv8 (ultralytics)
-- OpenCV
-- Streamlit
-- PyTorch
+- Dataset mikroskop tidak memiliki overlap antar FoV, sehingga mosaik dibuat dengan direct grid placement.
+- Gunakan `--overlap 0` dan `--no-enhance` untuk menjaga warna diagnostik AFB.
+- Deteksi dilakukan per FoV, bukan pada mosaik besar, agar ukuran input tetap sesuai dengan model YOLO.

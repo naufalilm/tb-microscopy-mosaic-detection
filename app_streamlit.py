@@ -432,13 +432,22 @@ def render_results(results, mosaic):
             fig2, ax2 = plt.subplots(figsize=(5, 4))
             x = list(range(1, len(per_tile) + 1))
             bar_colors = ['#dc3545' if c > 0 else '#adb5bd' for c in per_tile]
-            ax2.bar(x, per_tile, color=bar_colors)
+            bars = ax2.bar(x, per_tile, color=bar_colors)
+            # Label angka di atas setiap bar
+            for bar, val in zip(bars, per_tile):
+                if val > 0:
+                    ax2.text(bar.get_x() + bar.get_width() / 2, bar.get_height(),
+                             str(val), ha='center', va='bottom', fontsize=7,
+                             fontweight='bold', color='#333333')
             ax2.set_xlabel('Tile (Field of View)', fontsize=10)
             ax2.set_ylabel('AFB count', fontsize=10)
             ax2.set_title('AFB Detected per Tile', fontsize=12, fontweight='bold')
             ax2.set_xticks(x)
             ax2.tick_params(axis='x', labelsize=8)
             ax2.grid(axis='y', alpha=0.3)
+            # Tambah margin atas agar label tidak terpotong
+            ymax = max(per_tile) if per_tile else 1
+            ax2.set_ylim(0, ymax * 1.15)
             st.pyplot(fig2, use_container_width=True)
             plt.close()
 
